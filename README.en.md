@@ -71,7 +71,7 @@ export MERISTEM_WORKSPACE='/abs/path'   # the agent's working directory; the led
 
 ```bash
 bun install
-bun start            # for real. An empty ledger is fine: with no root yet, the first sentence is the first line
+bun start            # for real. An empty ledger is fine: the first sentence opens the first line (the root is only an anchor)
 bun start --at <id>  # stand on one node's line
 ```
 

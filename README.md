@@ -69,7 +69,7 @@ export MERISTEM_WORKSPACE='/abs/path'   # agent 的做事目录；账落 <它>/.
 
 ```bash
 bun install
-bun start            # 真跑。空账也能起：连根都没有时，第一句话就是第一条线
+bun start            # 真跑。空账也能起：第一句话就是第一条线的开头（根只是个锚，它不说话）
 bun start --at <id>  # 直接站到某个节点那条线上
 ```
 
