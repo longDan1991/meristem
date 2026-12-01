@@ -25,21 +25,24 @@ import { useFacts } from "../providers/facts.tsx";
 import { useSession } from "../providers/session.tsx";
 import { useTail } from "../providers/tail.tsx";
 
-/** 状态行与事实行要的东西：我站着的那条线 + 上一动作的回执（都由主屏递下来）。 */
+/**
+ * 状态行与事实行要的东西：**我站着的那条线** + 上一动作的回执（都由主屏递下来）。
+ * 根是锚、不是一条线：站在它上面时主屏递下来的就是 `null`（那几行按"还没有线"呈现，P0 故事 1）。
+ */
 export interface LineProps {
-  readonly selected: NodeId | null;
+  readonly line: NodeId | null;
   readonly notice: string;
 }
 
 /** 状态行：手上在跑的那一手 / 正在吐字 / 树在休息，外加**上一动作的回执**。 */
-export const StatusLine = memo(function StatusLine({ selected, notice }: LineProps): ReactNode {
+export const StatusLine = memo(function StatusLine({ line, notice }: LineProps): ReactNode {
   const { store, tree } = useSession();
   const tail = useTail();
-  const jobs = selected === null ? [] : tree.jobs().filter((job) => job.space === selected);
+  const jobs = line === null ? [] : tree.jobs().filter((job) => job.space === line);
   const now = useNow(jobs.length > 0);
-  const live = selected === null ? null : unaccounted(store, selected, tail);
+  const live = line === null ? null : unaccounted(store, line, tail);
   // 还没有线（P0 故事 1 的第一次打开）→ 这一行整条不出现：那会儿没有"正在发生的事"可说。
-  if (selected === null) return null;
+  if (line === null) return null;
   const left = [activityOf(jobs, live !== null, now), notice === "" ? undefined : notice]
     .filter((part) => part !== undefined)
     .join(" · ");
@@ -54,18 +57,18 @@ function activityOf(jobs: readonly Job[], streaming: boolean, now: number): stri
 }
 
 /** 事实行：名字 · 角色 · 目录 ｜ 用掉多少 —— **四样都跟着我站着的那条线走**。 */
-export const FactLine = memo(function FactLine({ selected, notice }: LineProps): ReactNode {
+export const FactLine = memo(function FactLine({ line, notice }: LineProps): ReactNode {
   const { store } = useSession();
   const { usages } = useFacts();
   const cols = useTerminalDimensions().width;
   // 还没有线、也没有回执要说 → 这一行不出现（第一次打开就是留白 + 输入行 + 键行，P0 故事 1）。
-  if (selected === null && notice === "") return null;
-  if (selected === null) {
+  if (line === null && notice === "") return null;
+  if (line === null) {
     return <StatusBar left={notice} right={undefined} />;
   }
-  const line = store.get(selected)?.props;
-  const left = line === undefined ? selected : `${line.name} · ${line.role} · ${shortPath(line.outputRoot)}`;
-  return <StatusBar left={left} right={fits(left, usageLine(usages.get(selected)), cols)} />;
+  const facts = store.get(line)?.props;
+  const left = facts === undefined ? line : `${facts.name} · ${facts.role} · ${shortPath(facts.outputRoot)}`;
+  return <StatusBar left={left} right={fits(left, usageLine(usages.get(line)), cols)} />;
 });
 
 /** 键行：**这会儿能按什么**（P0 §7 规则 7 的唯一出口）—— 跟着眼前这一层走，所以每一屏自带一条。 */

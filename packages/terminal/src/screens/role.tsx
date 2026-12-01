@@ -46,7 +46,7 @@ export function RoleScreen({ back }: ScreenViewProps<void>): ReactNode {
     <box flexDirection="column" width="100%" height="100%">
       <box flexDirection="column" flexGrow={1} width="100%" style={{ paddingX: 1 }}>
         <text fg={tone.accent}>挑角色</text>
-        <text fg={tone.dim}>选中即回：下一句话穿它（说话与分叉都算）</text>
+        <text fg={tone.dim}>选中即回：下一句话穿它（还没说上话的线当场换；已经说上话的线要再开一条）</text>
         {roles.length === 0 ? (
           <text fg={tone.danger}>{NO_ROLE}</text>
         ) : (

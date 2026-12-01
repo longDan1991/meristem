@@ -6,10 +6,10 @@
  *
  * 变因：折树规则与窗口怎么跟着选中走。
  */
-import type { NodeId } from "@meristem/atree";
-import type { LineStore } from "@meristem/harness";
+import type { Node, NodeId } from "@meristem/atree";
+import type { LineProps, LineStore } from "@meristem/harness";
 import type { Job } from "@meristem/roles";
-import { FOLD } from "./rows.ts";
+import { FOLD, windowOffset } from "./rows.ts";
 
 /** 一层的缩进与两种记号（展示的字面量只在这里定一份）。 */
 const INDENT = "  ";
@@ -31,7 +31,17 @@ export interface TreeRow {
 }
 
 /**
- * 树：每条线一行 —— **人写的名字 + 角色**（都在节点的 `props` 里），缩进自己拼进 `text`。
+ * 一条线在树行（与选中那行的实况）里怎么写：`名字 · 角色`，两样都在节点的 `props` 里。
+ *
+ * **根是锚**：它不拿角色做任何事，所以它那一行只写名字（P0 档 ③ 的树顶就是那样画的）。
+ * 树行与实况共用这一份，免得两处各写一遍、各漂各的。
+ */
+export function lineLabel(node: Node<LineProps>): string {
+  return node.parent === null ? node.props.name : `${node.props.name} · ${node.props.role}`;
+}
+
+/**
+ * 树：每条线一行 —— **人写的名字 + 角色**（见 `lineLabel`），缩进自己拼进 `text`。
  *
  * 返回 id 而不是纯行，是因为**这是张地图不是一段文字**：界面靠 `id === null` 认出"这一行是被折起来的
  * 子树"（不可选中、不可当选中线），靠 `selected` 认出人现在盯/站在哪。
@@ -90,7 +100,7 @@ export function treeRows(
     const base = {
       key: id,
       id,
-      text: INDENT.repeat(depth) + node.props.name + " · " + node.props.role,
+      text: INDENT.repeat(depth) + lineLabel(node),
       depth,
       selected: id === selected,
     };
@@ -119,11 +129,4 @@ export function treeWindow(
     window: rows.slice(start, start + size),
     selectable: rows.flatMap((row) => (row.id === null ? [] : [row.id])),
   };
-}
-
-/** 让选中的那一行落在窗口里（窗口只铺 `size` 行，跟着选中滚 —— P0 §4 规则 4）。 */
-function windowOffset(at: number, total: number, size: number): number {
-  if (total <= size || at < 0) return 0;
-  const half = Math.floor(size / 2);
-  return Math.min(Math.max(at - half, 0), total - size);
 }

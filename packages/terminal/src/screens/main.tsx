@@ -34,6 +34,8 @@
  * 以及这条线的状态与动作。
  */
 import type { NodeId } from "@meristem/atree";
+import type { LineStore } from "@meristem/harness";
+import { Builtin } from "@meristem/roles";
 import type { RoleId } from "@meristem/roles";
 import type { ScreenViewProps } from "@meristem/tui";
 import { useTerminalDimensions } from "@opentui/react";
@@ -70,7 +72,10 @@ export interface DraftHandle {
 /** **两个屏共用的那一个值**：下一句话穿哪个角色（挑角色那一屏写它，说话与分叉读它）。 */
 export interface RoleChoice {
   readonly role: RoleId | null;
-  /** 挑了一位：下一句话就穿它（说话与分叉都算）。 */
+  /**
+   * 挑了一位：**下一句话**就穿它。空线上这一句话顺手把它定下来（`/new` 开出来还没说话的那种）；
+   * 已经说上话的线角色是出生事实，要换就再开一条 —— 说话与分叉都算"下一句话"。
+   */
   pick(role: RoleId): void;
 }
 
@@ -83,7 +88,11 @@ const RoleChoiceContext = createContext<RoleChoice | null>(null);
  */
 export function RoleChoiceProvider({ children }: { readonly children: ReactNode }): ReactNode {
   const { roles } = useSession();
-  const [role, setRole] = useState<RoleId | null>(() => roles[0]?.id ?? null);
+  // 初值 = **空角色**（`Builtin.Bare`：什么都不带的那一个）—— 还没挑过角色时，新线先是一条不带手的线，
+  // 要换角色是人自己的事（挑角色那条命令）。钉 id 而不是"清单里第一个"：清单按 id 排序，那只是碰巧。
+  const [role, setRole] = useState<RoleId | null>(
+    () => roles.find((item) => item.id === Builtin.Bare)?.id ?? null,
+  );
   const pick = useCallback((chosen: RoleId) => setRole(chosen), []);
   const value = useMemo<RoleChoice>(() => ({ role, pick }), [role, pick]);
   return <RoleChoiceContext.Provider value={value}>{children}</RoleChoiceContext.Provider>;
@@ -117,14 +126,26 @@ export function tierBudget(rows: number): number {
   return Math.min(Math.max(Math.floor(rows / BUDGET_SHARE), BUDGET_MIN), BUDGET_MAX);
 }
 
+/**
+ * 一打开站在哪条线上：`--at` 优先；否则**树里第一条线** —— 根是锚，站不得。
+ * 还没有线（连根都没有，或者树里只有那个锚）→ `null`：屏幕就是 P0 故事 1 的空态。
+ */
+function standAt(store: LineStore, at: NodeId | null): NodeId | null {
+  if (at !== null) return at;
+  return store.nodes().find((id) => store.get(id)?.parent !== null) ?? null;
+}
+
 export function MainScreen(_props: ScreenViewProps<void>): ReactNode {
   const { store, roles, workspace, at } = useSession();
   const { role } = useRoleChoice();
   const actions = useTreeActions();
   const { errors, clearError } = useFacts();
-  const [selected, setSelected] = useState<NodeId | null>(() => at ?? store.root());
+  const [selected, setSelected] = useState<NodeId | null>(() => standAt(store, at));
   // 树上选中的那条：进档 ②/③ 时默认盯住我站着的这条（P0 §6 第一行），所以初值跟 `selected` 一致。
-  const [cursor, setCursor] = useState<NodeId | null>(() => at ?? store.root());
+  const [cursor, setCursor] = useState<NodeId | null>(() => standAt(store, at));
+  // 我站着的**线**：根是锚、不是一条会话 —— 站在它上面等于"还没有站在哪条线上"，
+  // 所以那几行按 P0 故事 1 的空态呈现（树上那一行照旧选中：那是我此刻站的位置）。
+  const line = selected === null || selected === store.root() ? null : selected;
   const [tier, setTier] = useState<Tier>(1);
   const [side, setSide] = useState<Side>("hidden");
   const [page, setPage] = useState(0);
@@ -187,15 +208,17 @@ export function MainScreen(_props: ScreenViewProps<void>): ReactNode {
         return false;
       }
       try {
-        const node = selected ?? store.root();
-        if (node === null) {
-          // 还没有根：这一句就是开树的那句（造根 = 一次没有父的分叉，目录用数据根）
-          const born = await actions.fork({ parent: null, mode: "inherit", role, text, dir: workspace });
+        const root = store.root();
+        const node = selected ?? root;
+        if (node === null || node === root) {
+          // 还没有一条线（空树，或者我站在根这个锚上）：这句话就是**新线的开头** ——
+          // 以根为父分叉；锚自己一个字都不收（P0 故事 1/2）。
+          const born = await actions.fork({ parent: node, mode: "inherit", role, text, dir: workspace });
           stand(born);
         } else {
           // 再开口 = 这条线不算"接口失败过的"了（harness 那边也一样）
           clearError(node);
-          await actions.say(node, text);
+          await actions.say(node, text, role);
           stand(node);
         }
         clearDraft();
@@ -207,6 +230,21 @@ export function MainScreen(_props: ScreenViewProps<void>): ReactNode {
     },
     [actions, clearDraft, clearError, role, selected, stand, store, workspace],
   );
+
+  /** `/new`：开一条挂在根下的新线（还没有根就先立那个锚），我站到它上面 —— 第一句话就是它的开头。 */
+  const newLine = useCallback(async (): Promise<void> => {
+    if (role === null) {
+      setNotice(NO_ROLE);
+      return;
+    }
+    try {
+      const born = await actions.fork({ parent: store.root(), mode: "inherit", role, dir: workspace });
+      stand(born);
+      setTier(1);
+    } catch (error) {
+      setNotice(messageOf(error));
+    }
+  }, [actions, role, stand, store, workspace]);
 
   const fork = useCallback(
     async (mode: "inherit" | "summarize", text: string): Promise<boolean> => {
@@ -252,6 +290,7 @@ export function MainScreen(_props: ScreenViewProps<void>): ReactNode {
 
   // 这一条线自己的那几条命令（命令表里 `turn.*`）—— **执行就近挂在这儿**：账的动作就是这个对象的方法，
   // 所以谁接、按什么条件接，跟那些方法写在一起。
+  useCommand("turn.new", () => void newLine());
   useCommand("turn.fork", (_id, arg) => {
     const text = draft();
     if (text.trim() === "") {
@@ -275,6 +314,8 @@ export function MainScreen(_props: ScreenViewProps<void>): ReactNode {
 
   const { width: cols, height } = useTerminalDimensions();
   const rows = Math.max(1, height - OWN_ROWS - composerRows);
+  // 名单这一层最多几行：屏幕上除内容区外的那几行（状态 / 事实 / 键 / 输入）先扣掉，再给内容区留 1 行。
+  const paletteBudget = Math.max(1, height - OWN_ROWS - 1 - 1);
 
   // 对话那一块：账 + 正在吐的字 + 在跑的卡片；它自己滚动、贴着底（新行进来时看的是最新那段）。
   const talk = useMemo(
@@ -286,11 +327,11 @@ export function MainScreen(_props: ScreenViewProps<void>): ReactNode {
         contentOptions={{ justifyContent: "flex-end" }}
         verticalScrollbarOptions={{ visible: false }}
       >
-        <StreamRegion node={selected} thoughts={thoughts} toggleThoughts={toggleThoughts} />
-        <LiveRegion node={selected} />
+        <StreamRegion node={line} thoughts={thoughts} toggleThoughts={toggleThoughts} />
+        <LiveRegion node={line} />
       </scrollbox>
     ),
-    [selected, thoughts, toggleThoughts],
+    [line, thoughts, toggleThoughts],
   );
 
   const split = Math.max(SPLIT_MIN, Math.floor(cols / SPLIT_SHARE));
@@ -300,11 +341,12 @@ export function MainScreen(_props: ScreenViewProps<void>): ReactNode {
   const contentWidth = side === "hidden" ? "100%" : cols - split;
   return (
     <box flexDirection="column" width="100%" height="100%">
-      {/* 内容区 + 侧边：宽度在这一格里分。 */}
+      {/* 内容区 + 侧边：宽度在这一格里分，高度**由上面算的那份给死** ——
+          让这块软着抢高度的话，名单那一层会被压在下面、后几行挤到一起（挤没了等于没那条命令）。 */}
       <box flexDirection="row" flexGrow={1} width="100%">
-        <box flexDirection="column" width={contentWidth} visible={side !== "full"}>
+        <box flexDirection="column" width={contentWidth} height={rows} visible={side !== "full"}>
           {tier === 3 ? null : talk}
-          {tier === 1 ? <WhoRunning selected={selected} /> : null}
+          {tier === 1 ? <WhoRunning selected={line} /> : null}
           {tier === 2 ? (
             <TreeView
               size={tierBudget(rows)}
@@ -332,15 +374,16 @@ export function MainScreen(_props: ScreenViewProps<void>): ReactNode {
         )}
       </box>
       {/* 这一屏自带的四行：状态行 → 输入行（含它上面那层名单）→ 事实行 → 键行（P0 §3 的 ③④⑤⑥）。 */}
-      <StatusLine selected={selected} notice={notice} />
+      <StatusLine line={line} notice={notice} />
       <Composer
-        selected={selected}
+        line={line}
         say={say}
         notify={notify}
         registerDraft={registerDraft}
         setRows={setComposerRows}
+        paletteBudget={paletteBudget}
       />
-      <FactLine selected={selected} notice={notice} />
+      <FactLine line={line} notice={notice} />
       <KeyLine />
     </box>
   );

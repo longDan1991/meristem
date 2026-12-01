@@ -30,6 +30,16 @@ export interface Row {
 /** 折叠记号：折起来的子树、一手的过程的头行、收起的思考都用它。 */
 export const FOLD = "▸ ";
 
+/**
+ * 让选中的那一行落在窗口里（窗口只铺 `size` 行，跟着选中滚 —— P0 §4 规则 4）。
+ * 树条带与命令名单共用这一条：**铺不下的名单必须能翻到**，不然选中滑出窗口、后面的条目谁也够不着。
+ */
+export function windowOffset(at: number, total: number, size: number): number {
+  if (total <= size || at < 0) return 0;
+  const half = Math.floor(size / 2);
+  return Math.min(Math.max(at - half, 0), total - size);
+}
+
 /** 一段字按行拆成若干个**文字行**（空串不铺）。 */
 export function split(text: string, tag: RowTag): readonly Row[] {
   return text === "" ? [] : text.split("\n").map((line) => ({ text: line, tag, kind: "line" }));

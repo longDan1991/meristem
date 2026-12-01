@@ -24,7 +24,7 @@ import type { ReactNode } from "react";
 import { useCommand } from "../hooks/commands.ts";
 import { useNow } from "../hooks/job-output.ts";
 import { unaccounted } from "../lib/inflight.ts";
-import { treeRows, treeWindow } from "../lib/tree.ts";
+import { treeRows, treeWindow, lineLabel } from "../lib/tree.ts";
 import type { TreeRow } from "../lib/tree.ts";
 import { useFacts } from "../providers/facts.tsx";
 import { useSession } from "../providers/session.tsx";
@@ -123,7 +123,7 @@ function useDetail(node: NodeId | null): readonly string[] {
   const jobs = node === null ? [] : tree.jobs().filter((job) => job.space === node);
   const now = useNow(jobs.length > 0);
   if (node === null) return [];
-  const facts = store.get(node)?.props;
+  const found = store.get(node);
   const live = unaccounted(store, node, tail);
   const hands =
     jobs.length === 0
@@ -132,7 +132,7 @@ function useDetail(node: NodeId | null): readonly string[] {
   // 正在吐的取第一行就够：完整原文在侧边的"这一手的原文"那一页。
   const first = (live === null ? "" : live.thought === "" ? live.text : live.thought).split("\n")[0] ?? "";
   return [
-    facts === undefined ? node : `${facts.name} · ${facts.role}`,
+    found === null ? node : lineLabel(found),
     hands,
     first === "" ? "正在吐：还没有" : `正在吐：${first}`,
   ];

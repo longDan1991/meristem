@@ -31,23 +31,36 @@ import { useRenderer } from "@opentui/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useCommand } from "../hooks/commands.ts";
-import { FOLD } from "../lib/rows.ts";
+import { FOLD, windowOffset } from "../lib/rows.ts";
 import type { DraftHandle } from "../screens/main.tsx";
 
-/** 名单最多铺几行（其余折成一行「还有 N 条」—— 说不出来的限制才是惩罚）。 */
+/** 名单最多铺几行（铺不下的折成「还有 N 条」；真铺几行再由 `paletteBudget` 夹一次）。 */
 export const PALETTE_ROWS = 8;
 
-/** 输入行要的东西：我站着的那条线（占位文案）＋ 主屏的动作（说话 / 回执 / 草稿把手 / 行数）。 */
+/** 输入行要的东西：我站着的那条线（占位文案）＋ 主屏的动作（说话 / 回执 / 草稿把手 / 行数 / 名单预算）。 */
 export interface ComposerProps {
-  readonly selected: NodeId | null;
+  readonly line: NodeId | null;
   readonly say: (text: string) => Promise<boolean>;
   readonly notify: (text: string) => void;
   readonly registerDraft: (handle: DraftHandle | null) => void;
   /** 报"这一块占几行"（含名单铺出来的那些行）：主屏据它算内容区的高度。 */
   readonly setRows: (rows: number) => void;
+  /**
+   * 名单这一层最多能占几行 —— **由主屏算**（它才知道除内容区外屏幕上还有哪几行）。
+   * 名单不许占得比这更多：撑破一屏时**后几行会被挤掉**（挤没了就等于没有这条命令），
+   * 所以宁可在名单内部翻页（`windowOffset`），也不许往外顶。
+   */
+  readonly paletteBudget: number;
 }
 
-export function Composer({ selected, say, notify, registerDraft, setRows }: ComposerProps): ReactNode {
+export function Composer({
+  line,
+  say,
+  notify,
+  registerDraft,
+  setRows,
+  paletteBudget,
+}: ComposerProps): ReactNode {
   const bus = useBus();
   const table = useCommands();
   const renderer = useRenderer();
@@ -103,6 +116,15 @@ export function Composer({ selected, say, notify, registerDraft, setRows }: Comp
   const found = open ? table.matches(draft) : [];
   const choice = found[Math.min(at, Math.max(found.length - 1, 0))] ?? null;
 
+  // 名单这一层铺哪几行：**铺几行由屏幕上真有多少地方定**（`paletteBudget`，主屏算的），
+  // 铺不下的部分跟着选中滚（`windowOffset`）—— 选中滑出窗口就等于那几条命令谁也够不着。
+  const room = Math.max(1, Math.min(PALETTE_ROWS, paletteBudget));
+  const start = windowOffset(at, found.length, room);
+  const shown = found.slice(start, start + room);
+  const above = start;
+  const below = found.length - start - shown.length;
+  const missing = open && found.length === 0;
+
   // 名单开着 = 这一层浮层在：`list.*` 归它（走位与回车都就地解决），`esc` 也先收它。
   // 挂上来的时刻就是它出现的时刻 → 总线从队尾往回问，它自然压过树那份。
   useCommand(
@@ -124,73 +146,86 @@ export function Composer({ selected, say, notify, registerDraft, setRows }: Comp
   useCommand("app.close", () => clear(), open);
 
   // 这一块占几行（输入 1 行 + 名单铺出来的那些行）：内容区是"整屏减这一屏自带的那几行再减这一块"。
-  const paletteRows = !open
-    ? 0
-    : found.length === 0
-      ? 1
-      : Math.min(found.length, PALETTE_ROWS) + (found.length > PALETTE_ROWS ? 1 : 0);
+  const paletteRows = !open ? 0 : missing ? 1 : shown.length + (above > 0 ? 1 : 0) + (below > 0 ? 1 : 0);
   useEffect(() => {
     setRows(1 + paletteRows);
   }, [paletteRows, setRows]);
 
-  /** 回车那一下：名单里选中了哪条就执行哪条；`/` 开头但没这条就说一声；其余是一句话。 */
+  /**
+   * 回车那一下：名单里选中了哪条就执行哪条；`/` 开头但没这条就说一声；其余是一句话。
+   *
+   * **名单按输入件当下的值重算，不按那个镜像 state（`draft`）**：粘贴 / 快打时两者差一拍 ——
+   * 同一批进来的字还没重新渲染，`found` 还是空的，照它走会把一条真命令判成"没有这条命令"。
+   * 草稿只有一个 owner（输入件），这里读的就是它。
+   */
   const submit = useCallback((): void => {
-    if (choice !== null) {
-      const chosen = choice.id;
-      clear();
-      bus.ask(chosen);
-      return;
-    }
     const text = input.current?.value ?? "";
     if (text.startsWith("/")) {
-      notify(`没有这条命令：${text}`);
+      const matched = table.matches(text);
+      const chosen = matched[Math.min(at, Math.max(matched.length - 1, 0))];
       clear();
+      if (chosen === undefined) notify(`没有这条命令：${text}`);
+      else bus.ask(chosen.id);
       return;
     }
     if (text.trim() === "") return;
     // 说话写成之后主屏自己清草稿（它拿着那把把手）。
     void say(text);
-  }, [bus, choice, clear, notify, say]);
+  }, [at, bus, clear, notify, say, table]);
 
   return (
     <box flexDirection="column" width="100%">
-      {open ? <Palette draft={draft} found={found} at={at} /> : null}
+      {open ? (
+        <Palette draft={draft} shown={shown} at={at} start={start} above={above} below={below} />
+      ) : null}
       <input
         ref={input}
         focused
         width="100%"
-        // 空树上第一句话就是开树的那句（P0 故事 1）：别的档位上这句话没有意义，所以是空的。
-        placeholder={selected === null ? "这句话就是开树的那句" : ""}
+        // 还没有线时（空树，或我站在根这个锚上）：这句话就是**新线的开头**（P0 故事 1）；
+        // 站在一条已有的线上时占位是空的 —— 那时候这一行就是接着说话。
+        placeholder={line === null ? "这句话就是新线的开头" : ""}
         onSubmit={submit}
       />
     </box>
   );
 }
 
-/** 命令名单：一行一条命令（名字 + 别名 + 一句话），右端挂它的键。 */
+/**
+ * 命令名单：一行一条命令（名字 + 别名 + 一句话），右端挂它的键。
+ *
+ * 只画**窗口里那几行**（`shown`）：窗口由上面那个 `windowOffset` 决定，选中永远落在里面；
+ * 窗口上/下各折一行说明还有多少条 —— 折行也说得出**在哪个方向**，不然"还有 N 条"会像是末尾。
+ */
 function Palette({
   draft,
-  found,
+  shown,
   at,
+  start,
+  above,
+  below,
 }: {
   readonly draft: string;
-  readonly found: readonly Command[];
+  readonly shown: readonly Command[];
   readonly at: number;
+  /** 窗口前面那句字有几条（`at` 是**全表**里的下标，所以要减掉它才是窗口内下标）。 */
+  readonly start: number;
+  readonly above: number;
+  readonly below: number;
 }): ReactNode {
-  const shown = found.slice(0, PALETTE_ROWS);
-  const rest = found.length - shown.length;
   return (
     <box flexDirection="column" width="100%">
+      {above > 0 ? <text fg={tone.dim}>{`${FOLD}前面还有 ${above} 条`}</text> : null}
       <RowList
         items={shown.map((command, index) => ({
           key: command.id,
           text: `/${command.name ?? ""}${aliasesOf(command)}  ${command.desc}`,
-          selected: index === at,
+          selected: index + start === at,
           mark: command.keys.map((binding) => binding.key).join(" ") || undefined,
         }))}
       />
-      {found.length === 0 ? <text fg={tone.danger}>{`没有这条命令：${draft}`}</text> : null}
-      {rest > 0 ? <text fg={tone.dim}>{`${FOLD}还有 ${rest} 条`}</text> : null}
+      {below > 0 ? <text fg={tone.dim}>{`${FOLD}还有 ${below} 条`}</text> : null}
+      {shown.length === 0 ? <text fg={tone.danger}>{`没有这条命令：${draft}`}</text> : null}
     </box>
   );
 }
