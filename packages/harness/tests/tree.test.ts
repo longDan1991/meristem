@@ -189,7 +189,7 @@ describe("一轮对话", () => {
     // 账里的 id 是**我们**定死的，不是传输层那个临时 id（§9.6）。
     expect(contents(store, node)[0]?.id).not.toBe("transport-tmp-id");
 
-    await tree.say(node, "再问一句");
+    await tree.say(node, "再问一句", "talk");
     await until(() => contents(store, node).length === 4, "第二次回答");
     expect(contents(store, node).map((message) => message.role)).toEqual([
       "user",
@@ -199,6 +199,80 @@ describe("一轮对话", () => {
     ]);
     expect(contents(store, node)[3]?.content).toBe("在的");
 
+    tree.stop();
+  });
+});
+
+describe("根是锚 · 空线", () => {
+  test("造根立的是锚：它账里一个字都没有，人说不上话（话落在它的孩子上）", async () => {
+    const { store, tree } = await boot([reply("你好")], [role("talk", [])]);
+    tree.resume();
+
+    const line = await tree.fork({ parent: null, role: "talk", inputText: "在吗", dir: tmp() });
+    const root = store.root();
+    if (root === null) throw new Error("根没立起来");
+
+    expect(line).not.toBe(root);
+    expect(store.get(root)?.parent).toBeNull();
+    expect(store.get(line)?.parent).toBe(root);
+    expect(contents(store, root)).toHaveLength(0);
+    await until(() => contents(store, line).length === 2, "回在线上，不在锚上");
+
+    // 锚不收话：这一下是抛给调用方的（不是"打穿进程"那条链 —— 人按错不是缺陷）。
+    await expect(tree.say(root, "喂", "talk")).rejects.toThrow(/根不收话/);
+    await ticks();
+    expect(contents(store, root)).toHaveLength(0);
+
+    tree.stop();
+  });
+
+  test("空线：没有人被叫起来；第一句话一到，名字与角色一起定下来", async () => {
+    const { store, tree, transport } = await boot(
+      [reply("好"), reply("好二")],
+      [role("talk", []), role("work", [])],
+    );
+    tree.resume();
+
+    const line = await tree.fork({ parent: null, role: "talk", dir: tmp() });
+
+    // 还没有那句话：名字是占位、角色是开它时给的那个，而且**谁都没被叫**（没有话要回）。
+    expect(store.get(line)?.props.name).toBe("（空线）");
+    expect(store.get(line)?.props.role).toBe("talk");
+    await ticks();
+    expect(transport.wires).toHaveLength(0);
+    expect(actionable(store, line, false)).toBe(false);
+
+    // 第一句话 = 定型：名字取这句话，角色取**现在**挑的那个（"想换角色就再用命令去换"靠的就是这一下）。
+    await tree.say(line, "帮我看一下 store", "work");
+    await until(() => contents(store, line).length === 2, "它以新角色回了一句");
+    expect(store.get(line)?.props.name).toBe("帮我看一下 store");
+    expect(store.get(line)?.props.role).toBe("work");
+    expect(transport.wires[0]?.system).toBe("你是 work");
+
+    // 说上话之后两样都只读：`role` 这一下不再起作用。
+    await tree.say(line, "再问一句", "talk");
+    await until(() => contents(store, line).length === 4, "第二次回答");
+    expect(store.get(line)?.props.name).toBe("帮我看一下 store");
+    expect(store.get(line)?.props.role).toBe("work");
+    expect(transport.wires[1]?.system).toBe("你是 work");
+
+    tree.stop();
+  });
+
+  test("总结分叉要有那句话（要总结的就是它）", async () => {
+    const { tree } = await boot([reply("不该被叫到")], [role("talk", []), role(Builtin.SummaryFork, [])]);
+    await expect(tree.fork({ parent: null, role: "talk", mode: "summarize", dir: tmp() })).rejects.toThrow(
+      /总结分叉要有那句话/,
+    );
+    tree.stop();
+  });
+
+  test("旧形状的账（根带着对话）当场被拒，不静默接着走", async () => {
+    const { store, tree } = await boot([reply("不该被叫到")], [role("talk", [])]);
+    const root = store.create({ parent: null, props: { name: "我", role: "talk", outputRoot: tmp() } });
+    store.append(root, [{ id: "旧-1", role: "user", content: "在吗" }]);
+
+    expect(() => tree.resume()).toThrow(/根是锚/);
     tree.stop();
   });
 });
@@ -317,7 +391,7 @@ describe("手：起手一条回话、结束一条消息", () => {
     await until(() => transport.wires.length === 1, "这一轮已经发出去了");
 
     // 人说话：它**排在还没说完的那一轮后面**（不 await —— 这就是"投给这条线"）。
-    const said = tree.say(node, "喂");
+    const said = tree.say(node, "喂", "talk");
     await ticks();
     expect(contents(store, node).map((message) => message.role)).toEqual(["user"]);
 
@@ -401,8 +475,9 @@ describe("重启留下的未完成区", () => {
   test("伸出去了、没回话的手（重启后的未完成区）：这条线整条停住（人说话也不推进）", async () => {
     const { store, tree, transport } = await boot([reply("不该被叫到")], [role("talk", [])]);
     // 模拟"进程崩在起手与结束之间"：账里就是那个形状，然后**重启**（resume 就是那条路）。
+    const root = store.create({ parent: null, props: { name: "根", role: Builtin.Bare, outputRoot: tmp() } });
     const node = store.create({
-      parent: null,
+      parent: root,
       props: { name: "崩过的一条", role: "talk", outputRoot: tmp() },
     });
     store.append(node, [
@@ -421,7 +496,7 @@ describe("重启留下的未完成区", () => {
     expect(transport.wires).toHaveLength(0);
 
     // 人插话也不推进：账上不编那条回话（要接着干就分叉一条新线）。
-    await tree.say(node, "怎么样了");
+    await tree.say(node, "怎么样了", "talk");
     await ticks();
     expect(transport.wires).toHaveLength(0);
     expect(contents(store, node).map((message) => message.role)).toEqual(["user", "assistant", "user"]);

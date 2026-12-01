@@ -22,7 +22,7 @@
  * 所以重启之后照样接着走：`resume()` 把该说话的线各投一件就恢复了。谁在跑（作业）另有唯一一份（roles 的作业表）。
  *
  * **生命周期**（这套定义的正文）：
- *   开    —— 装配层把树接上（空树则连根都还没有）；**造根 = 一次没有父的分叉**（全局一棵树，只发生一次）
+ *   开    —— 装配层把树接上（空树则连根都还没有）；**造根 = 立那个锚**（全局一棵树，只发生一次）
  *   恢复  —— 读账即恢复：`resume()` 把该说话的线各叫一次（谁欠一句话是算得出来的）
  *   推进  —— 组装这条线看得见的 msgs（`Store.assemble`）→ 让模型说话 →
  *            把它伸出的手交给角色起作业 → **起手一条回话、结束一条消息**（见下）→ 这条线这一段结束
@@ -65,7 +65,7 @@ import { Builtin, all as allJobs } from "@meristem/roles";
 import { createSink } from "./events.ts";
 import type { Event } from "./events.ts";
 import type { ForkInput } from "./fork.ts";
-import { born } from "./fork.ts";
+import { born, dressed } from "./fork.ts";
 import type { LlmClient } from "./llm.ts";
 import { actionable } from "./plan.ts";
 import type { LineProps, LineStore } from "./props.ts";
@@ -91,12 +91,20 @@ export interface Tree {
    * 说话：人的话就是账里的一条 user 消息。**投给这条线**（按节点隔离）—— 它排在这条线已经
    * 排上的事后面，所以吐字期间说的话不会插到那句回答前面，而是等它说完再进账。
    *
+   * 这句话**也是这条线定型的那一下**：还没有内容的线（`/new` 开出来的空线）名字取这句话、
+   * 角色取 `role`，两样从此只读；已经有内容的线，`role` 不起作用（角色是出生时定的）。
+   * **根是锚、不收话**：以它为父分叉才是"开一条新线"（`fork({ parent: root })`）。
+   *
    * 返回时这件事已经做完：话进了账，该它说就把那一轮也说完。
    */
-  say(node: NodeId, text: string): Promise<void>;
+  say(node: NodeId, text: string, role: RoleId): Promise<void>;
 
   /**
-   * 分叉：开一条新线，返回新线的 id（界面据此选中它）。**造根就是 `parent: null` 的那一种**。
+   * 分叉：开一条新线，返回新线的 id（界面据此选中它）。
+   *
+   * `parent: null` = 这棵树还没有根：先立那个锚，再把这一条挂在它下面 —— 所以**返回的照样是一条
+   * 普通的线**（根自己永远不是会话）。`inputText` 不给 = 开一条**空线**（`/new`）：没有第一句话，
+   * 名字与角色等它说的第一句话来定。
    *
    * `mode = "summarize"` 时这个动作里连着做完三件事（造线 → 穿总结角色抽底 → 穿人选角色回应），
    * 详细次序见 `ForkInput`。
@@ -254,11 +262,24 @@ export function start(input: StartInput): Tree {
 
   return {
     resume(): void {
+      // **根是锚**：它账里一个字都不该有。带着对话的根 = 旧形状（旧版把根当第一条会话）——
+      // 当场说清，不静默接着走（旧形状下"根"还会开口说话，而它已经不是一个会话了）。
+      const root = input.store.root();
+      if (root !== null && input.store.content(root).length > 0) {
+        throw new Error("这份账的根带着对话：根是锚、账里不该有内容（删掉这份账重来，或换一个数据根）");
+      }
       for (const id of input.store.nodes()) void deliver(id, () => maybeSpeak(id));
     },
 
-    say(id: NodeId, text: string): Promise<void> {
-      return deliver(id, async () => {
+    async say(id: NodeId, text: string, role: RoleId): Promise<void> {
+      // 锚不收话：这是结构上的错、也是人可能按错的一下 —— 所以在这儿当场说清（抛给调用方），
+      // **不进那条链**：链上抛出的东西是"缺陷打穿进程"用的（手自己起不来那一类），不是给人看的。
+      if (node(id).parent === null) {
+        throw new Error("根不收话：它是锚 —— 以它为父分叉，才是开一条新线");
+      }
+      await deliver(id, async () => {
+        // 空线说出第一句话 = 它定型的那一下（名字取这句话，角色取现在这个）。
+        if (input.store.content(id).length === 0) input.store.patch(id, dressed(text, role));
         append(id, [{ role: "user", content: text }]);
         // 人又开口了，这条线就再试一次（§9.8 的重试是人的事）。
         failed.delete(id);
@@ -267,9 +288,15 @@ export function start(input: StartInput): Tree {
     },
 
     async fork(choice: ForkInput): Promise<NodeId> {
-      const parent = choice.parent === null ? null : node(choice.parent);
+      if (choice.mode === "summarize" && choice.inputText === undefined) {
+        throw new Error("总结分叉要有那句话：总结的就是它");
+      }
+      // 没有父 = 这一次是"造根"：立的是**锚**（不说话、账里一个字都没有），而这一次分叉出来的
+      // 那条线照旧挂在它下面 —— 所以"新会话"与"第一句话"落到的永远是根的孩子。
+      const given = choice.parent === null ? null : node(choice.parent);
+      const parent = given ?? node(input.store.create(born(choice, null)));
       const created = input.store.create(born(choice, parent));
-      append(created, [{ role: "user", content: choice.inputText }]);
+      if (choice.inputText !== undefined) append(created, [{ role: "user", content: choice.inputText }]);
 
       if (choice.mode !== "summarize") {
         void deliver(created, () => maybeSpeak(created));
@@ -281,11 +308,10 @@ export function start(input: StartInput): Tree {
       await deliver(created, async () => {
         // 乙：只抽底、不回应用户 —— 它看的是**父线看得见的历史 + 这条新消息**
         // （新线自带边界，往后自己看不到父线，所以这一轮要把两边都摆出来）。
-        const history = parent === null ? [] : input.store.assemble(parent.id);
         await speak(
           created,
           input.role(Builtin.SummaryFork),
-          [...history, ...input.store.content(created)],
+          [...input.store.assemble(parent.id), ...input.store.content(created)],
           Builtin.SummaryFork,
         );
         // 丙：回应用户那句话（常规一轮：组装这条线看得见的 msgs）。
